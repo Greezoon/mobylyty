@@ -279,7 +279,7 @@ function garageCard(v) {
   card.appendChild(el('span', 'car-name', v.name || v.vehicle_id));
   card.appendChild(el('span', 'car-desc', describe(v)));
   const foot = el('span', 'car-foot');
-  if ('registration' in v) foot.appendChild(plate(v.registration));
+  if ('registration' in v) foot.appendChild(plate(v.registration, plateStyleOf(v)));
   if ('current_counter' in v && !isEmpty(v.current_counter)) {
     foot.appendChild(odometer(v.current_counter, { pad: 6, unit: UNIT_SHORT[v.counter_unit] || 'km' }));
     const eq = kmEquivalent(v.current_counter, v.counter_unit);
@@ -386,7 +386,7 @@ function renderVehicleHead(head, v, animate) {
   box.appendChild(top);
   if ('registration' in v) {
     const p = el('div', 'vhead-plate');
-    p.appendChild(plate(v.registration));
+    p.appendChild(plate(v.registration, plateStyleOf(v)));
     box.appendChild(p);
   }
   if ('current_counter' in v) {
@@ -512,6 +512,11 @@ const CT_MONTHS = { voiture: 24, moto: 36, utilitaire: 12 };
 const CT_CATEGORIES = Object.keys(CT_MONTHS);
 function hasCt(category) { return CT_CATEGORIES.indexOf(String(category || '').toLowerCase()) !== -1; }
 function isChecked(x) { return x === true || String(x).toUpperCase() === 'TRUE'; }
+/** Style de plaque : choisi sur la fiche, sinon noire en carte grise collection et blanche pour les autres. */
+function plateStyleOf(v) {
+  if (v.plate_style === 'old' || v.plate_style === 'siv') return v.plate_style;
+  return isChecked(v.ct_collection) ? 'old' : 'siv';
+}
 function ctRuleOf(category, collection, year) {
   const cat = String(category || '').toLowerCase();
   const months = CT_MONTHS[cat];
@@ -721,6 +726,8 @@ const VEHICLE_FIELDS = [
   { name: 'status', label: 'Statut', kind: 'choice', group: 'vehicle_status', required: true, default: 'active' },
   { section: 'Informations' },
   { name: 'registration', label: 'Immatriculation', kind: 'text', max: 20, placeholder: 'Ex. AB-123-CD' },
+  { name: 'plate_style', label: 'Type de plaque', kind: 'static', noEmpty: true,
+    options: [['', 'Automatique : noire en carte grise collection, sinon blanche'], ['siv', 'Nouvelle (blanche, bandes bleues)'], ['old', 'Ancienne (noire)']] },
   { name: 'vin_serial', label: 'N° de série (VIN)', kind: 'text', max: 40 },
   { name: 'purchase_date', label: "Date d'achat", kind: 'date' },
   { section: 'Compteur' },
