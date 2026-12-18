@@ -17,7 +17,7 @@ const CATEGORY_ICONS = {
   'voiture': '🚗', 'moto': '🏍️', 'bateau': '🚤', 'remorque': '🚛',
   'ulm___paramoteur': '🪂', '3_axes': '🛩️', 'pendulaire': '🪂', 'parapente': '🪂',
   'ski___snow': '🎿', 'vélo': '🚲', 'trottinette': '🛴', 'agricole': '🚜',
-  'engin_de_chantier': '🚧', 'traction_animale': '🐴', 'roller': '🛼',
+  'utilitaire': '🚐', 'engin_de_chantier': '🚧', 'traction_animale': '🐴', 'roller': '🛼',
   'flotteur_de_loisir': '🛟', 'foil': '🏄', 'véhicule_amphibie': '🚙', 'autre': '🚙'
 };
 const HISTORY_ICONS = {
