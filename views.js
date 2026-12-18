@@ -463,11 +463,62 @@ addTab({
       ]));
     }
     if ('purchase_price' in v) box.appendChild(logbook('Finances', [["Prix d'achat", fmtMoney(v.purchase_price)]]));
+    if (hasWheels(v.category) && WHEEL_FIELDS_ALL.some(function (n) { return !isEmpty(v[n]); })) {
+      const same = isWheelRearSame(v);
+      box.appendChild(logbook('Roues', same
+        ? [['Avant et arrière', fmtWheel(v, 'front')]]
+        : [['Avant', fmtWheel(v, 'front')], ['Arrière', fmtWheel(v, 'rear')]]));
+    }
     if (v.hidden_topics && v.hidden_topics.length) {
       box.appendChild(el('p', 'note', 'Certaines informations de ce véhicule ne sont pas partagées avec toi.'));
     }
   }
 });
+
+// ===== Tailles de roues (voiture, moto, remorque) =====
+const WHEEL_CATEGORIES = ['voiture', 'moto', 'remorque'];
+const WHEEL_SHOW_IF = { field: 'category', values: WHEEL_CATEGORIES };
+const WHEEL_FIELDS_ALL = ['wheel_front_diameter', 'wheel_front_width', 'wheel_front_offset', 'wheel_rear_diameter', 'wheel_rear_width', 'wheel_rear_offset'];
+// Bornes raisonnables pour repérer une faute de frappe (ET négatif possible)
+const WHEEL_LIMITS = {
+  diameter: { min: 4, max: 30, label: 'le diamètre' },
+  width: { min: 1, max: 20, label: 'la largeur de jante' },
+  offset: { min: -150, max: 150, label: "l'ET" }
+};
+function hasWheels(category) { return WHEEL_CATEGORIES.indexOf(String(category || '').toLowerCase()) !== -1; }
+function isWheelRearSame(v) {
+  const x = v.wheel_rear_same;
+  return x === undefined || x === null || x === '' ? true : !(x === false || String(x).toUpperCase() === 'FALSE');
+}
+let wheelSameInput = null; // case « identiques » du formulaire affiché
+function wheelRearShown() { return wheelSameInput ? !wheelSameInput.checked : false; }
+function fmtWheelNum(n) { return isEmpty(n) ? null : String(n).replace('.', ','); }
+/** Ex. « 7,5J × 17 ET45 » ; null si rien n'est renseigné. */
+function fmtWheel(v, side) {
+  const d = fmtWheelNum(v['wheel_' + side + '_diameter']);
+  const w = fmtWheelNum(v['wheel_' + side + '_width']);
+  const o = fmtWheelNum(v['wheel_' + side + '_offset']);
+  const parts = [];
+  if (w && d) parts.push(w + 'J × ' + d + '"');
+  else if (d) parts.push(d + '"');
+  else if (w) parts.push(w + 'J');
+  if (o) parts.push('ET' + o);
+  return parts.length ? parts.join(' ') : null;
+}
+/** Message d'erreur si une valeur de roue n'est pas un nombre plausible, sinon null. */
+function checkWheelValues(values) {
+  const names = Object.keys(values).filter(function (n) { return n.indexOf('wheel_') === 0 && n !== 'wheel_rear_same'; });
+  for (let i = 0; i < names.length; i++) {
+    if (values[names[i]] === '') continue;
+    const m = names[i].split('_');
+    const lim = WHEEL_LIMITS[m[2]];
+    const n = parseNum(values[names[i]]);
+    const side = m[1] === 'front' ? 'avant' : 'arrière';
+    if (n === null || isNaN(n)) return 'Roues ' + side + ' : ' + lim.label + ' doit être un nombre.';
+    if (n < lim.min || n > lim.max) return 'Roues ' + side + ' : ' + lim.label + ' doit être entre ' + lim.min + ' et ' + lim.max + '.';
+  }
+  return null;
+}
 
 // ===== Formulaire véhicule =====
 const VEHICLE_FIELDS = [
@@ -488,7 +539,15 @@ const VEHICLE_FIELDS = [
   { name: 'purchase_counter', label: "Compteur à l'achat", kind: 'number' },
   { name: 'current_counter', label: 'Compteur actuel', kind: 'number', createOnly: true },
   { section: 'Finances' },
-  { name: 'purchase_price', label: "Prix d'achat (€)", kind: 'number' }
+  { name: 'purchase_price', label: "Prix d'achat (€)", kind: 'number' },
+  { section: 'Roues' },
+  { name: 'wheel_front_diameter', label: 'Avant : diamètre (pouces)', kind: 'number', placeholder: 'Ex. 17', showIf: WHEEL_SHOW_IF },
+  { name: 'wheel_front_width', label: 'Avant : largeur de jante (pouces)', kind: 'number', placeholder: 'Ex. 7,5', showIf: WHEEL_SHOW_IF },
+  { name: 'wheel_front_offset', label: 'Avant : ET (mm)', kind: 'number', placeholder: 'Ex. 45', showIf: WHEEL_SHOW_IF },
+  { name: 'wheel_rear_same', label: "Roues arrière identiques à l'avant", kind: 'bool', showIf: WHEEL_SHOW_IF },
+  { name: 'wheel_rear_diameter', label: 'Arrière : diamètre (pouces)', kind: 'number', placeholder: 'Ex. 18', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown },
+  { name: 'wheel_rear_width', label: 'Arrière : largeur de jante (pouces)', kind: 'number', placeholder: 'Ex. 9', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown },
+  { name: 'wheel_rear_offset', label: 'Arrière : ET (mm)', kind: 'number', placeholder: 'Ex. 40', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown }
 ];
 
 addRoute('nouveau-vehicule', function () { showVehicleForm(null); });
@@ -518,7 +577,20 @@ async function showVehicleForm(id) {
   if (state.user.role === 'admin') {
     fields.splice(8, 0, { name: 'owner_user_id', label: 'Propriétaire', kind: 'ref', noEmpty: true, required: true, default: state.user.user_id });
   }
+  wheelSameInput = null;
   const f = buildForm(fields, v || {}, { isCreate: !id, refOptions: { owner_user_id: ownerOptions } });
+  // Roues : case « identiques » (cochée par défaut), clavier avec le signe moins pour l'ET,
+  // et section masquée entièrement pour les catégories sans roues
+  if (f.controls.wheel_rear_same) {
+    wheelSameInput = f.controls.wheel_rear_same.input;
+    wheelSameInput.checked = isWheelRearSame(v || {});
+    ['wheel_front_offset', 'wheel_rear_offset'].forEach(function (n) { if (f.controls[n]) f.controls[n].input.inputMode = 'text'; });
+    const wheelBox = f.controls.wheel_front_diameter.wrap.parentNode;
+    const updWheelBox = function () { wheelBox.classList.toggle('hidden', !hasWheels(f.controls.category.input.value)); };
+    f.controls.category.input.addEventListener('change', updWheelBox);
+    f.refresh();
+    updWheelBox();
+  }
   ['purchase_counter', 'current_counter'].forEach(function (name) {
     const c = f.controls[name];
     const unit = f.controls.counter_unit;
@@ -535,6 +607,12 @@ async function showVehicleForm(id) {
     e.preventDefault();
     const values = f.read();
     if (!values) return;
+    const wheelError = checkWheelValues(values);
+    if (wheelError) { f.message(wheelError); return; }
+    // Arrière identique à l'avant : on enregistre les mêmes valeurs des deux côtés
+    if (values.wheel_rear_same === true) {
+      ['diameter', 'width', 'offset'].forEach(function (k) { values['wheel_rear_' + k] = values['wheel_front_' + k]; });
+    }
     f.busy(true);
     const data = await send(id ? 'vehicles.update' : 'vehicles.create', { vehicleId: id, vehicle: values }, f.message);
     f.busy(false);
