@@ -504,21 +504,45 @@ let tyreSameInput = null;
 function wheelRearShown() { return wheelSameInput ? !wheelSameInput.checked : false; }
 function tyreRearShown() { return tyreSameInput ? !tyreSameInput.checked : false; }
 
-// ===== Contrôle technique : voiture tous les 2 ans, moto tous les 3 ans, utilitaire tous les ans =====
+// ===== Contrôle technique =====
+// Voiture tous les 2 ans (5 ans en carte grise collection), moto tous les 3 ans, utilitaire tous les ans.
+// Voiture ou moto en collection mise en circulation avant le 01/01/1960 : pas de contrôle obligatoire.
+// Même règle que ct_rule_ dans le script Google.
 const CT_MONTHS = { voiture: 24, moto: 36, utilitaire: 12 };
 const CT_CATEGORIES = Object.keys(CT_MONTHS);
 function hasCt(category) { return CT_CATEGORIES.indexOf(String(category || '').toLowerCase()) !== -1; }
+function isChecked(x) { return x === true || String(x).toUpperCase() === 'TRUE'; }
+function ctRuleOf(category, collection, year) {
+  const cat = String(category || '').toLowerCase();
+  const months = CT_MONTHS[cat];
+  if (!months) return null;
+  const y = parseInt(year, 10);
+  if (collection && (cat === 'voiture' || cat === 'moto') && y && y < 1960) {
+    return { exempt: true, months: null, label: 'Non obligatoire (collection, avant 1960)' };
+  }
+  const m = collection && cat === 'voiture' ? 60 : months;
+  return { exempt: false, months: m, label: m === 12 ? 'Tous les ans' : 'Tous les ' + (m / 12) + ' ans' + (collection && cat === 'voiture' ? ' (collection)' : '') };
+}
 function ctLogbook(v) {
   const ct = v.ct;
-  const months = CT_MONTHS[String(v.category || '').toLowerCase()];
+  const rule = v.ct_rule || ctRuleOf(v.category, isChecked(v.ct_collection), v.year);
+  const exempt = rule && rule.exempt;
   const box = logbook('Contrôle technique', [
+    ['Carte grise collection', isChecked(v.ct_collection) ? 'Oui' : null],
     ['Dernier contrôle', ct ? fmtDate(ct.last) : null],
-    ['Prochain contrôle', ct && ct.next ? fmtDate(ct.next) : null],
-    ['Périodicité', months ? (months / 12 > 1 ? 'Tous les ' + (months / 12) + ' ans' : 'Tous les ans') : null]
+    ['Prochain contrôle', exempt ? 'Non obligatoire' : (ct && ct.next ? fmtDate(ct.next) : null)],
+    ['Périodicité', rule ? rule.label : null]
   ]);
-  if (ct && ct.due_label) box.appendChild(el('p', 'item-due ' + (ct.alert || ''), ct.due_label));
+  if (exempt) box.appendChild(el('p', 'note', 'Voiture ou moto en collection mise en circulation avant 1960 : pas de contrôle technique obligatoire, donc pas de rappel.'));
+  else if (ct && ct.due_label && ct.active !== false) box.appendChild(el('p', 'item-due ' + (ct.alert || ''), ct.due_label));
   else if (!ct && v.can_edit) box.appendChild(el('p', 'note', 'Indique la date du dernier contrôle dans « Modifier » pour être prévenu 15 jours avant le prochain.'));
   return box;
+}
+/** Texte d'aide du formulaire, mis à jour selon la catégorie, la case collection et l'année. */
+function ctHelpText(rule) {
+  if (!rule) return '';
+  if (rule.exempt) return 'Contrôle technique non obligatoire : voiture ou moto en collection mise en circulation avant le 01/01/1960. Aucun rappel.';
+  return 'Prochain contrôle calculé : ' + rule.label.toLowerCase() + '. Rappel 15 jours avant.';
 }
 function fmtWheelNum(n) { return isEmpty(n) ? null : String(n).replace('.', ','); }
 /** Ex. « 7,5J × 17 ET45 » ; null si rien n'est renseigné. */
@@ -708,6 +732,8 @@ const VEHICLE_FIELDS = [
   { section: 'Contrôle technique' },
   { name: 'ct_last_date', label: 'Date du dernier contrôle technique', kind: 'date', showIf: { field: 'category', values: CT_CATEGORIES },
     help: 'Le prochain est calculé : tous les 2 ans pour une voiture, 3 ans pour une moto, 1 an pour un utilitaire. Rappel 15 jours avant.' },
+  { name: 'ct_collection', label: 'Carte grise collection', kind: 'bool', showIf: { field: 'category', values: CT_CATEGORIES },
+    help: 'Voiture : contrôle tous les 5 ans. Voiture ou moto mise en circulation avant 1960 : pas de contrôle obligatoire (renseigne l\'année).' },
   { section: 'Jantes' },
   { name: 'wheel_front_diameter', label: 'Avant : diamètre (pouces)', kind: 'number', placeholder: 'Ex. 17', showIf: WHEEL_SHOW_IF },
   { name: 'wheel_front_width', label: 'Avant : largeur de jante (pouces)', kind: 'number', placeholder: 'Ex. 7,5', showIf: WHEEL_SHOW_IF },
@@ -788,6 +814,18 @@ async function showVehicleForm(id) {
   const readWheelSets = f.controls.has_wheel_sets ? mountWheelSets(f, wheelSetsOf(v || {})) : null;
   bindCategorySection(f, 'has_wheel_sets', hasWheels);
   bindCategorySection(f, 'ct_last_date', hasCt);
+  // Carte grise collection : décochée par défaut ; l'aide de la date indique la règle qui s'applique
+  if (f.controls.ct_collection) {
+    f.controls.ct_collection.input.checked = isChecked((v || {}).ct_collection);
+    const updCtHelp = function () {
+      const rule = ctRuleOf(f.controls.category.input.value, f.controls.ct_collection.input.checked, f.controls.year ? f.controls.year.input.value : '');
+      if (f.controls.ct_last_date.help) f.controls.ct_last_date.help.textContent = ctHelpText(rule);
+    };
+    ['category', 'year', 'ct_collection'].forEach(function (n) {
+      if (f.controls[n]) { f.controls[n].input.addEventListener('change', updCtHelp); f.controls[n].input.addEventListener('input', updCtHelp); }
+    });
+    updCtHelp();
+  }
   ['purchase_counter', 'current_counter'].forEach(function (name) {
     const c = f.controls[name];
     const unit = f.controls.counter_unit;
