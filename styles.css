@@ -666,3 +666,8 @@ button.item { cursor: pointer; }
 .vhead .km-eq { color: var(--on-petrol-muted); margin-top: 4px; }
 .car-foot .km-eq { display: inline; }
 .km-eq-hint { color: var(--amber-ink); font-weight: 700; }
+
+/* Autres sets de roues : blocs à l'intérieur de la section, séparés par un filet */
+.wheel-set { border-top: 1px solid var(--line); margin-top: 18px; }
+.wheel-set .fieldset { background: none; box-shadow: none; padding: 0; margin: 0; border-radius: 0; }
+.wheel-set .form-message:empty { display: none; }
