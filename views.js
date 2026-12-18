@@ -464,9 +464,11 @@ addTab({
     }
     if ('purchase_price' in v) box.appendChild(logbook('Finances', [["Prix d'achat", fmtMoney(v.purchase_price)]]));
     if (hasCt(v.category) || v.ct) box.appendChild(ctLogbook(v));
+    const extraSets = hasWheels(v.category) ? wheelSetsOf(v) : [];
     if (hasWheels(v.category) && WHEEL_FIELDS_ALL.some(function (n) { return !isEmpty(v[n]); })) {
-      box.appendChild(logbook('Roues et pneus', wheelRows(v)));
+      box.appendChild(logbook(extraSets.length ? 'Roues et pneus : set principal' : 'Roues et pneus', wheelRows(v)));
     }
+    extraSets.forEach(function (ws) { box.appendChild(logbook('Roues et pneus : ' + (ws.name || 'autre set'), wheelRows(ws))); });
     if (v.hidden_topics && v.hidden_topics.length) {
       box.appendChild(el('p', 'note', 'Certaines informations de ce véhicule ne sont pas partagées avec toi.'));
     }
@@ -583,6 +585,106 @@ function bindCategorySection(f, firstField, test) {
   upd();
 }
 
+// ===== Autres sets de roues (hiver, été, circuit…) : liste enregistrée dans la colonne wheel_sets =====
+const WHEEL_SET_MAX = 5;
+function wheelSetsOf(v) {
+  let x = v.wheel_sets;
+  if (typeof x === 'string') { try { x = JSON.parse(x); } catch (e) { x = []; } }
+  return Array.isArray(x) ? x : [];
+}
+/** Champs d'un set : nom, puis les mêmes jantes et pneus que le set principal (avec leurs propres cases « identiques »). */
+function wheelSetFields(n, ctx) {
+  const start = VEHICLE_FIELDS.findIndex(function (f) { return f.section === 'Jantes'; });
+  const fields = [
+    { section: 'Autre set de roues n° ' + n },
+    { name: 'set_name', label: 'Nom du set', kind: 'text', max: 40, required: true, placeholder: 'Ex. Hiver, Été, Circuit' }
+  ];
+  const end = VEHICLE_FIELDS.findIndex(function (f) { return f.section === 'Autres sets de roues'; });
+  VEHICLE_FIELDS.slice(start, end).forEach(function (f) {
+    if (f.section) { fields.push({ section: f.section + ' (set ' + n + ')' }); return; }
+    const c = Object.assign({}, f);
+    delete c.showIf;
+    if (f.showWhen === wheelRearShown) c.showWhen = function () { return ctx.w ? !ctx.w.checked : false; };
+    if (f.showWhen === tyreRearShown) c.showWhen = function () { return ctx.t ? !ctx.t.checked : false; };
+    fields.push(c);
+  });
+  return fields;
+}
+/** Case à cocher au style de l'appli. */
+function switchBox(label) {
+  const wrap = el('label', 'switch');
+  wrap.appendChild(el('span', null, label));
+  const input = el('input');
+  input.type = 'checkbox';
+  wrap.appendChild(input);
+  return { wrap: wrap, input: input };
+}
+/** Gère les sets supplémentaires dans le formulaire véhicule. Renvoie read() : liste validée, ou null (message affiché). */
+function mountWheelSets(f, existing) {
+  const main = f.controls.has_wheel_sets;
+  const holder = el('div', 'wheel-sets');
+  main.wrap.parentNode.appendChild(holder);
+  const sets = [];
+
+  function truncate(n) { while (sets.length > n) sets.pop().block.remove(); }
+  function addSet(vals) {
+    const i = sets.length;
+    const ctx = { w: null, t: null };
+    const sf = buildForm(wheelSetFields(i + 2, ctx), Object.assign({ set_name: vals.name }, vals), { asPart: true });
+    ctx.w = sf.controls.wheel_rear_same.input;
+    ctx.w.checked = isWheelRearSame(vals);
+    ctx.t = sf.controls.tyre_rear_same.input;
+    ctx.t.checked = isTyreRearSame(vals);
+    ['wheel_front_offset', 'wheel_rear_offset'].forEach(function (n) { sf.controls[n].input.inputMode = 'text'; });
+    ['front', 'rear'].forEach(function (side) {
+      const scan = scanButton('tyre', 'Lire le pneu ' + (side === 'front' ? 'avant' : 'arrière') + ' sur une photo du flanc', function (fl) {
+        TYRE_PARTS.forEach(function (k) { fillControl(sf, 'tyre_' + side + '_' + k, fl[k]); });
+      });
+      scan.textContent = '📷 ' + scan.textContent.replace(/^\S+\s/, '');
+      sf.controls['tyre_' + side + '_width'].wrap.prepend(scan);
+    });
+    sf.refresh();
+    const block = el('div', 'wheel-set');
+    block.appendChild(sf.node);
+    const entry = { block: block, sf: sf, next: null };
+    if (i < WHEEL_SET_MAX - 1) {
+      const next = switchBox('Ajouter encore un autre set de roues (jantes et pneus)');
+      next.wrap.classList.add('wheel-set-next');
+      next.input.addEventListener('change', function () { if (next.input.checked) addSet({}); else truncate(i + 1); });
+      block.appendChild(next.wrap);
+      entry.next = next.input;
+    }
+    sets.push(entry);
+    holder.appendChild(block);
+    return entry;
+  }
+
+  main.input.checked = existing.length > 0;
+  existing.slice(0, WHEEL_SET_MAX).forEach(function (ws, k) {
+    const entry = addSet(ws);
+    if (k < existing.length - 1 && entry.next) entry.next.checked = true;
+  });
+  main.input.addEventListener('change', function () {
+    if (main.input.checked) { if (!sets.length) addSet({}); } else truncate(0);
+  });
+
+  return function read() {
+    const list = [];
+    for (let k = 0; k < sets.length; k++) {
+      const sv = sets[k].sf.read();
+      if (!sv) { f.message('Autre set n° ' + (k + 2) + ' : le nom du set est obligatoire.'); return null; }
+      const err = checkWheelValues(sv);
+      if (err) { f.message('Set « ' + sv.set_name + ' » : ' + err); return null; }
+      if (sv.wheel_rear_same === true) ['diameter', 'width', 'offset'].forEach(function (x) { sv['wheel_rear_' + x] = sv['wheel_front_' + x]; });
+      if (sv.tyre_rear_same === true) TYRE_PARTS.forEach(function (x) { sv['tyre_rear_' + x] = sv['tyre_front_' + x]; });
+      sv.name = sv.set_name;
+      delete sv.set_name;
+      list.push(sv);
+    }
+    return list;
+  };
+}
+
 // ===== Formulaire véhicule =====
 const VEHICLE_FIELDS = [
   { section: 'Identité' },
@@ -629,7 +731,9 @@ const VEHICLE_FIELDS = [
   { name: 'tyre_rear_load', label: 'Arrière : indice de charge', kind: 'text', max: 7, placeholder: 'Ex. 94', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
   { name: 'tyre_rear_speed', label: 'Arrière : indice de vitesse', kind: 'text', max: 2, placeholder: 'Ex. W', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
   { name: 'tyre_rear_brand', label: 'Arrière : marque', kind: 'text', max: 40, placeholder: 'Ex. Michelin', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
-  { name: 'tyre_rear_model', label: 'Arrière : modèle', kind: 'text', max: 60, placeholder: 'Ex. Pilot Sport 4', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown }
+  { name: 'tyre_rear_model', label: 'Arrière : modèle', kind: 'text', max: 60, placeholder: 'Ex. Pilot Sport 4', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { section: 'Autres sets de roues' },
+  { name: 'has_wheel_sets', label: 'Ajouter un autre set de roues (jantes et pneus)', kind: 'bool', showIf: WHEEL_SHOW_IF }
 ];
 
 addRoute('nouveau-vehicule', function () { showVehicleForm(null); });
@@ -681,6 +785,8 @@ async function showVehicleForm(id) {
     bindCategorySection(f, 'wheel_front_diameter', hasWheels);
     bindCategorySection(f, 'tyre_front_width', hasWheels);
   }
+  const readWheelSets = f.controls.has_wheel_sets ? mountWheelSets(f, wheelSetsOf(v || {})) : null;
+  bindCategorySection(f, 'has_wheel_sets', hasWheels);
   bindCategorySection(f, 'ct_last_date', hasCt);
   ['purchase_counter', 'current_counter'].forEach(function (name) {
     const c = f.controls[name];
@@ -706,6 +812,13 @@ async function showVehicleForm(id) {
     }
     if (values.tyre_rear_same === true) {
       TYRE_PARTS.forEach(function (k) { values['tyre_rear_' + k] = values['tyre_front_' + k]; });
+    }
+    // Autres sets : envoyés seulement si la catégorie a des roues (sinon on n'y touche pas)
+    delete values.has_wheel_sets;
+    if (readWheelSets && hasWheels(values.category)) {
+      const ws = readWheelSets();
+      if (!ws) return;
+      values.wheel_sets = ws;
     }
     f.busy(true);
     const data = await send(id ? 'vehicles.update' : 'vehicles.create', { vehicleId: id, vehicle: values }, f.message);
