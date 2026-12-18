@@ -254,11 +254,14 @@ function odometer(value, opts) {
   return wrap;
 }
 
-/** Plaque : noire pour l'ancien format (3012 SJ 45), blanche à bandes bleues pour AB-123-CD. */
-function plate(registration) {
+/**
+ * Plaque : 'old' = noire (ancienne), 'siv' = blanche à bandes bleues (nouvelle).
+ * Sans style imposé, on se base sur le format (AB-123-CD = nouvelle).
+ */
+function plate(registration, style) {
   const reg = String(registration || '').trim();
   if (!reg) return el('span', 'plate none', 'Non immatriculé');
-  const siv = /^[A-Z]{2}[- ]?\d{3}[- ]?[A-Z]{2}$/i.test(reg);
+  const siv = style ? style === 'siv' : /^[A-Z]{2}[- ]?\d{3}[- ]?[A-Z]{2}$/i.test(reg);
   const p = el('span', 'plate ' + (siv ? 'siv' : 'old'));
   p.appendChild(el('span', 'txt', reg.toUpperCase()));
   return p;
