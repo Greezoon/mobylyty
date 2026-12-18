@@ -463,11 +463,9 @@ addTab({
       ]));
     }
     if ('purchase_price' in v) box.appendChild(logbook('Finances', [["Prix d'achat", fmtMoney(v.purchase_price)]]));
+    if (hasCt(v.category) || v.ct) box.appendChild(ctLogbook(v));
     if (hasWheels(v.category) && WHEEL_FIELDS_ALL.some(function (n) { return !isEmpty(v[n]); })) {
-      const same = isWheelRearSame(v);
-      box.appendChild(logbook('Roues', same
-        ? [['Avant et arrière', fmtWheel(v, 'front')]]
-        : [['Avant', fmtWheel(v, 'front')], ['Arrière', fmtWheel(v, 'rear')]]));
+      box.appendChild(logbook('Roues et pneus', wheelRows(v)));
     }
     if (v.hidden_topics && v.hidden_topics.length) {
       box.appendChild(el('p', 'note', 'Certaines informations de ce véhicule ne sont pas partagées avec toi.'));
@@ -476,22 +474,50 @@ addTab({
 });
 
 // ===== Tailles de roues (voiture, moto, remorque) =====
-const WHEEL_CATEGORIES = ['voiture', 'moto', 'remorque'];
+const WHEEL_CATEGORIES = ['voiture', 'moto', 'remorque', 'utilitaire'];
 const WHEEL_SHOW_IF = { field: 'category', values: WHEEL_CATEGORIES };
-const WHEEL_FIELDS_ALL = ['wheel_front_diameter', 'wheel_front_width', 'wheel_front_offset', 'wheel_rear_diameter', 'wheel_rear_width', 'wheel_rear_offset'];
-// Bornes raisonnables pour repérer une faute de frappe (ET négatif possible)
-const WHEEL_LIMITS = {
-  diameter: { min: 4, max: 30, label: 'le diamètre' },
-  width: { min: 1, max: 20, label: 'la largeur de jante' },
-  offset: { min: -150, max: 150, label: "l'ET" }
+const TYRE_PARTS = ['width', 'aspect', 'diameter', 'load', 'speed', 'brand', 'model'];
+const WHEEL_FIELDS_ALL = ['front', 'rear'].reduce(function (acc, side) {
+  ['diameter', 'width', 'offset'].forEach(function (k) { acc.push('wheel_' + side + '_' + k); });
+  TYRE_PARTS.forEach(function (k) { acc.push('tyre_' + side + '_' + k); });
+  return acc;
+}, []);
+// Contrôles des valeurs saisies (bornes larges : on repère surtout les fautes de frappe)
+const WHEEL_CHECKS = {
+  wheel_diameter: { min: 4, max: 30, label: 'le diamètre de jante', what: 'Jantes' },
+  wheel_width: { min: 1, max: 20, label: 'la largeur de jante', what: 'Jantes' },
+  wheel_offset: { min: -150, max: 150, label: "l'ET", what: 'Jantes' },
+  tyre_width: { min: 50, max: 400, int: true, label: 'la largeur', what: 'Pneus' },
+  tyre_aspect: { min: 20, max: 100, int: true, label: 'la hauteur du flanc', what: 'Pneus' },
+  tyre_diameter: { min: 4, max: 30, label: 'le diamètre', what: 'Pneus' },
+  tyre_load: { re: /^\d{2,3}(\/\d{2,3})?$/, label: "l'indice de charge (ex. 91 ou 109/107)", what: 'Pneus' },
+  tyre_speed: { re: /^[A-Z]{1,2}$/, label: "l'indice de vitesse (ex. V, W, ZR)", what: 'Pneus' }
 };
 function hasWheels(category) { return WHEEL_CATEGORIES.indexOf(String(category || '').toLowerCase()) !== -1; }
-function isWheelRearSame(v) {
-  const x = v.wheel_rear_same;
-  return x === undefined || x === null || x === '' ? true : !(x === false || String(x).toUpperCase() === 'FALSE');
-}
-let wheelSameInput = null; // case « identiques » du formulaire affiché
+function isTrue(x) { return x === undefined || x === null || x === '' ? true : !(x === false || String(x).toUpperCase() === 'FALSE'); }
+function isWheelRearSame(v) { return isTrue(v.wheel_rear_same); }
+function isTyreRearSame(v) { return isTrue(v.tyre_rear_same); }
+let wheelSameInput = null; // cases « identiques » du formulaire affiché
+let tyreSameInput = null;
 function wheelRearShown() { return wheelSameInput ? !wheelSameInput.checked : false; }
+function tyreRearShown() { return tyreSameInput ? !tyreSameInput.checked : false; }
+
+// ===== Contrôle technique : voiture tous les 2 ans, moto tous les 3 ans, utilitaire tous les ans =====
+const CT_MONTHS = { voiture: 24, moto: 36, utilitaire: 12 };
+const CT_CATEGORIES = Object.keys(CT_MONTHS);
+function hasCt(category) { return CT_CATEGORIES.indexOf(String(category || '').toLowerCase()) !== -1; }
+function ctLogbook(v) {
+  const ct = v.ct;
+  const months = CT_MONTHS[String(v.category || '').toLowerCase()];
+  const box = logbook('Contrôle technique', [
+    ['Dernier contrôle', ct ? fmtDate(ct.last) : null],
+    ['Prochain contrôle', ct && ct.next ? fmtDate(ct.next) : null],
+    ['Périodicité', months ? (months / 12 > 1 ? 'Tous les ' + (months / 12) + ' ans' : 'Tous les ans') : null]
+  ]);
+  if (ct && ct.due_label) box.appendChild(el('p', 'item-due ' + (ct.alert || ''), ct.due_label));
+  else if (!ct && v.can_edit) box.appendChild(el('p', 'note', 'Indique la date du dernier contrôle dans « Modifier » pour être prévenu 15 jours avant le prochain.'));
+  return box;
+}
 function fmtWheelNum(n) { return isEmpty(n) ? null : String(n).replace('.', ','); }
 /** Ex. « 7,5J × 17 ET45 » ; null si rien n'est renseigné. */
 function fmtWheel(v, side) {
@@ -505,19 +531,56 @@ function fmtWheel(v, side) {
   if (o) parts.push('ET' + o);
   return parts.length ? parts.join(' ') : null;
 }
-/** Message d'erreur si une valeur de roue n'est pas un nombre plausible, sinon null. */
+/** Ex. « 205/55 R16 91V Michelin Primacy 4 » ; null si rien n'est renseigné. */
+function fmtTyre(v, side) {
+  const g = function (k) { const x = v['tyre_' + side + '_' + k]; return isEmpty(x) ? '' : String(x).replace('.', ','); };
+  let size = '';
+  if (g('width')) size = g('width') + (g('aspect') ? '/' + g('aspect') : '');
+  if (g('diameter')) size += (size ? ' ' : '') + 'R' + g('diameter');
+  if (g('load') || g('speed')) size += (size ? ' ' : '') + g('load') + g('speed');
+  const out = [size, [g('brand'), g('model')].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+  return out || null;
+}
+function wheelRows(v) {
+  const rows = [];
+  if (isWheelRearSame(v)) rows.push(['Jantes', fmtWheel(v, 'front')]);
+  else rows.push(['Jantes avant', fmtWheel(v, 'front')], ['Jantes arrière', fmtWheel(v, 'rear')]);
+  if (isTyreRearSame(v)) rows.push(['Pneus', fmtTyre(v, 'front')]);
+  else rows.push(['Pneus avant', fmtTyre(v, 'front')], ['Pneus arrière', fmtTyre(v, 'rear')]);
+  return rows;
+}
+/** Met en forme les saisies (indice de vitesse en majuscules) puis renvoie un message d'erreur, ou null. */
 function checkWheelValues(values) {
-  const names = Object.keys(values).filter(function (n) { return n.indexOf('wheel_') === 0 && n !== 'wheel_rear_same'; });
+  ['front', 'rear'].forEach(function (side) {
+    const n = 'tyre_' + side + '_speed';
+    if (typeof values[n] === 'string') values[n] = values[n].trim().toUpperCase();
+    const l = 'tyre_' + side + '_load';
+    if (typeof values[l] === 'string') values[l] = values[l].replace(/\s/g, '');
+  });
+  const names = Object.keys(values);
   for (let i = 0; i < names.length; i++) {
-    if (values[names[i]] === '') continue;
     const m = names[i].split('_');
-    const lim = WHEEL_LIMITS[m[2]];
+    const chk = WHEEL_CHECKS[m[0] + '_' + m[2]];
+    if (!chk || values[names[i]] === '' || values[names[i]] === null || values[names[i]] === undefined) continue;
+    const where = chk.what + ' ' + (m[1] === 'front' ? 'avant' : 'arrière') + ' : ';
+    if (chk.re) {
+      if (!chk.re.test(String(values[names[i]]))) return where + chk.label + ' est invalide.';
+      continue;
+    }
     const n = parseNum(values[names[i]]);
-    const side = m[1] === 'front' ? 'avant' : 'arrière';
-    if (n === null || isNaN(n)) return 'Roues ' + side + ' : ' + lim.label + ' doit être un nombre.';
-    if (n < lim.min || n > lim.max) return 'Roues ' + side + ' : ' + lim.label + ' doit être entre ' + lim.min + ' et ' + lim.max + '.';
+    if (n === null || isNaN(n)) return where + chk.label + ' doit être un nombre.';
+    if (chk.int && Math.floor(n) !== n) return where + chk.label + ' doit être un nombre entier.';
+    if (n < chk.min || n > chk.max) return where + chk.label + ' doit être entre ' + chk.min + ' et ' + chk.max + '.';
   }
   return null;
+}
+/** Masque une section entière du formulaire quand la catégorie choisie n'est pas concernée. */
+function bindCategorySection(f, firstField, test) {
+  if (!f.controls[firstField] || !f.controls.category) return;
+  const box = f.controls[firstField].wrap.parentNode;
+  const upd = function () { box.classList.toggle('hidden', !test(f.controls.category.input.value)); };
+  f.controls.category.input.addEventListener('change', upd);
+  upd();
 }
 
 // ===== Formulaire véhicule =====
@@ -540,14 +603,33 @@ const VEHICLE_FIELDS = [
   { name: 'current_counter', label: 'Compteur actuel', kind: 'number', createOnly: true },
   { section: 'Finances' },
   { name: 'purchase_price', label: "Prix d'achat (€)", kind: 'number' },
-  { section: 'Roues' },
+  { section: 'Contrôle technique' },
+  { name: 'ct_last_date', label: 'Date du dernier contrôle technique', kind: 'date', showIf: { field: 'category', values: CT_CATEGORIES },
+    help: 'Le prochain est calculé : tous les 2 ans pour une voiture, 3 ans pour une moto, 1 an pour un utilitaire. Rappel 15 jours avant.' },
+  { section: 'Jantes' },
   { name: 'wheel_front_diameter', label: 'Avant : diamètre (pouces)', kind: 'number', placeholder: 'Ex. 17', showIf: WHEEL_SHOW_IF },
   { name: 'wheel_front_width', label: 'Avant : largeur de jante (pouces)', kind: 'number', placeholder: 'Ex. 7,5', showIf: WHEEL_SHOW_IF },
   { name: 'wheel_front_offset', label: 'Avant : ET (mm)', kind: 'number', placeholder: 'Ex. 45', showIf: WHEEL_SHOW_IF },
   { name: 'wheel_rear_same', label: "Roues arrière identiques à l'avant", kind: 'bool', showIf: WHEEL_SHOW_IF },
   { name: 'wheel_rear_diameter', label: 'Arrière : diamètre (pouces)', kind: 'number', placeholder: 'Ex. 18', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown },
   { name: 'wheel_rear_width', label: 'Arrière : largeur de jante (pouces)', kind: 'number', placeholder: 'Ex. 9', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown },
-  { name: 'wheel_rear_offset', label: 'Arrière : ET (mm)', kind: 'number', placeholder: 'Ex. 40', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown }
+  { name: 'wheel_rear_offset', label: 'Arrière : ET (mm)', kind: 'number', placeholder: 'Ex. 40', showIf: WHEEL_SHOW_IF, showWhen: wheelRearShown },
+  { section: 'Pneus' },
+  { name: 'tyre_front_width', label: 'Avant : largeur (mm)', kind: 'integer', placeholder: 'Ex. 205', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_front_aspect', label: 'Avant : hauteur du flanc (% de la largeur)', kind: 'integer', placeholder: 'Ex. 55', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_front_diameter', label: 'Avant : diamètre R (pouces)', kind: 'number', placeholder: 'Ex. 16', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_front_load', label: 'Avant : indice de charge', kind: 'text', max: 7, placeholder: 'Ex. 91', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_front_speed', label: 'Avant : indice de vitesse', kind: 'text', max: 2, placeholder: 'Ex. V', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_front_brand', label: 'Avant : marque', kind: 'text', max: 40, placeholder: 'Ex. Michelin', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_front_model', label: 'Avant : modèle', kind: 'text', max: 60, placeholder: 'Ex. Primacy 4', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_rear_same', label: "Pneus arrière identiques à l'avant", kind: 'bool', showIf: WHEEL_SHOW_IF },
+  { name: 'tyre_rear_width', label: 'Arrière : largeur (mm)', kind: 'integer', placeholder: 'Ex. 225', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { name: 'tyre_rear_aspect', label: 'Arrière : hauteur du flanc (% de la largeur)', kind: 'integer', placeholder: 'Ex. 45', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { name: 'tyre_rear_diameter', label: 'Arrière : diamètre R (pouces)', kind: 'number', placeholder: 'Ex. 17', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { name: 'tyre_rear_load', label: 'Arrière : indice de charge', kind: 'text', max: 7, placeholder: 'Ex. 94', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { name: 'tyre_rear_speed', label: 'Arrière : indice de vitesse', kind: 'text', max: 2, placeholder: 'Ex. W', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { name: 'tyre_rear_brand', label: 'Arrière : marque', kind: 'text', max: 40, placeholder: 'Ex. Michelin', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown },
+  { name: 'tyre_rear_model', label: 'Arrière : modèle', kind: 'text', max: 60, placeholder: 'Ex. Pilot Sport 4', showIf: WHEEL_SHOW_IF, showWhen: tyreRearShown }
 ];
 
 addRoute('nouveau-vehicule', function () { showVehicleForm(null); });
@@ -578,19 +660,28 @@ async function showVehicleForm(id) {
     fields.splice(8, 0, { name: 'owner_user_id', label: 'Propriétaire', kind: 'ref', noEmpty: true, required: true, default: state.user.user_id });
   }
   wheelSameInput = null;
+  tyreSameInput = null;
   const f = buildForm(fields, v || {}, { isCreate: !id, refOptions: { owner_user_id: ownerOptions } });
-  // Roues : case « identiques » (cochée par défaut), clavier avec le signe moins pour l'ET,
-  // et section masquée entièrement pour les catégories sans roues
+  // Jantes et pneus : cases « identiques » (cochées par défaut), clavier avec le signe moins pour l'ET,
+  // lecture d'un pneu sur photo, et sections masquées pour les catégories sans roues ni contrôle technique
   if (f.controls.wheel_rear_same) {
     wheelSameInput = f.controls.wheel_rear_same.input;
     wheelSameInput.checked = isWheelRearSame(v || {});
+    tyreSameInput = f.controls.tyre_rear_same.input;
+    tyreSameInput.checked = isTyreRearSame(v || {});
     ['wheel_front_offset', 'wheel_rear_offset'].forEach(function (n) { if (f.controls[n]) f.controls[n].input.inputMode = 'text'; });
-    const wheelBox = f.controls.wheel_front_diameter.wrap.parentNode;
-    const updWheelBox = function () { wheelBox.classList.toggle('hidden', !hasWheels(f.controls.category.input.value)); };
-    f.controls.category.input.addEventListener('change', updWheelBox);
+    ['front', 'rear'].forEach(function (side) {
+      const scan = scanButton('tyre', 'Lire le pneu ' + (side === 'front' ? 'avant' : 'arrière') + ' sur une photo du flanc', function (fl) {
+        TYRE_PARTS.forEach(function (k) { fillControl(f, 'tyre_' + side + '_' + k, fl[k]); });
+      });
+      scan.textContent = '📷 ' + scan.textContent.replace(/^\S+\s/, '');
+      f.controls['tyre_' + side + '_width'].wrap.prepend(scan);
+    });
     f.refresh();
-    updWheelBox();
+    bindCategorySection(f, 'wheel_front_diameter', hasWheels);
+    bindCategorySection(f, 'tyre_front_width', hasWheels);
   }
+  bindCategorySection(f, 'ct_last_date', hasCt);
   ['purchase_counter', 'current_counter'].forEach(function (name) {
     const c = f.controls[name];
     const unit = f.controls.counter_unit;
@@ -612,6 +703,9 @@ async function showVehicleForm(id) {
     // Arrière identique à l'avant : on enregistre les mêmes valeurs des deux côtés
     if (values.wheel_rear_same === true) {
       ['diameter', 'width', 'offset'].forEach(function (k) { values['wheel_rear_' + k] = values['wheel_front_' + k]; });
+    }
+    if (values.tyre_rear_same === true) {
+      TYRE_PARTS.forEach(function (k) { values['tyre_rear_' + k] = values['tyre_front_' + k]; });
     }
     f.busy(true);
     const data = await send(id ? 'vehicles.update' : 'vehicles.create', { vehicleId: id, vehicle: values }, f.message);
